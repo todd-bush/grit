@@ -206,9 +206,21 @@ impl Fame {
                 stats.author = author;
                 stats.commits_count = stats.commits.len() as u32;
                 stats.file_count = stats.filenames.len() as u32;
-                stats.perc_files = stats.file_count as f64 / total_files as f64;
-                stats.perc_commits = stats.commits_count as f64 / total_commits.len() as f64;
-                stats.perc_lines = stats.lines as f64 / total_lines as f64;
+                stats.perc_files = if total_files == 0 {
+                    0.0
+                } else {
+                    stats.file_count as f64 / total_files as f64
+                };
+                stats.perc_commits = if total_commits.is_empty() {
+                    0.0
+                } else {
+                    stats.commits_count as f64 / total_commits.len() as f64
+                };
+                stats.perc_lines = if total_lines == 0 {
+                    0.0
+                } else {
+                    stats.lines as f64 / total_lines as f64
+                };
                 stats
             })
             .collect();
