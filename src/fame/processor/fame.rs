@@ -111,7 +111,8 @@ impl Fame {
     ) -> Result<Vec<BlameEntry>> {
         let processor = BlameProcessor::new(self.args.path.clone(), earliest_commit, latest_commit);
 
-        let progress = ProgressBar::new(file_names.len() as u64);
+        let total_files = file_names.len();
+        let progress = ProgressBar::new(total_files as u64);
         let progress = Arc::new(std::sync::RwLock::new(progress));
 
         let mut tasks = Vec::new();
@@ -125,7 +126,7 @@ impl Fame {
                     .process(file_name.clone())
                     .await
                     .inspect(|_result| {
-                        progress.write().unwrap().inc(1);
+                        progress.write().map_err(|e| e.into_inner()).unwrap().inc(1);
                     })
                     .map_err(|err| {
                         error!("Error processing file {file_name}: {err}");
@@ -135,14 +136,33 @@ impl Fame {
         }
 
         let results = futures::future::join_all(tasks).await;
-        let blame_entries: Vec<BlameEntry> = results
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .filter_map(|r| r.ok())
-            .flatten()
-            .collect();
 
-        progress.write().unwrap().finish();
+        let mut entries: Vec<Vec<BlameEntry>> = Vec::new();
+        let mut errors: Vec<anyhow::Error> = Vec::new();
+
+        for r in results {
+            match r {
+                Ok(Ok(blame)) => entries.push(blame),
+                Ok(Err(e)) => errors.push(e),
+                Err(e) => errors.push(e.into()),
+            }
+        }
+
+        let blame_entries: Vec<BlameEntry> = entries.into_iter().flatten().collect();
+
+        if !errors.is_empty() {
+            warn!(
+                "{} of {} files failed to process",
+                errors.len(),
+                total_files
+            );
+        }
+
+        progress
+            .write()
+            .map_err(|e| e.into_inner())
+            .unwrap()
+            .finish();
         Ok(blame_entries)
     }
 
