@@ -126,7 +126,11 @@ impl Fame {
                     .process(file_name.clone())
                     .await
                     .inspect(|_result| {
-                        progress.write().map_err(|e| e.into_inner()).unwrap().inc(1);
+                        if let Ok(progress) = progress.write() {
+                            progress.inc(1);
+                        } else {
+                            warn!("Progress bar lock poisoned, skipping update");
+                        }
                     })
                     .map_err(|err| {
                         error!("Error processing file {file_name}: {err}");
@@ -158,11 +162,11 @@ impl Fame {
             );
         }
 
-        progress
-            .write()
-            .map_err(|e| e.into_inner())
-            .unwrap()
-            .finish();
+        if let Ok(progress) = progress.write() {
+            progress.finish();
+        } else {
+            warn!("Progress bar lock poisoned, skipping finish");
+        }
         Ok(blame_entries)
     }
 
