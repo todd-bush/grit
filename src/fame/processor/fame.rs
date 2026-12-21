@@ -1,0 +1,261 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::io;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::RwLock;
+
+use anyhow::{Context, Result};
+use log::{error, info};
+use tabled::Table;
+use tabled::row;
+
+use crate::fame::args::fame_args::FameArgs;
+use crate::fame::models::author_stats::AuthorStats;
+use crate::fame::models::blame_entry::BlameEntry;
+use crate::grit_utils;
+use chrono::{Days, Local, NaiveDateTime};
+use csv::Writer;
+use indicatif::ProgressBar;
+use std::fs::File;
+
+use super::BlameProcessor;
+use crate::Processable;
+
+pub struct Fame {
+    args: FameArgs,
+}
+
+impl Fame {
+    pub fn new(args: FameArgs) -> Self {
+        Self { args }
+    }
+
+    fn print_table(
+        &self,
+        output: Vec<AuthorStats>,
+        total_lines: i32,
+        total_files: usize,
+        total_commits: usize,
+    ) -> Result<()> {
+        println!("Stats on Repo");
+        println!("Total files: {total_files}");
+        println!("Total commits: {total_commits}");
+        println!("Total LOC: {total_lines}");
+
+        let mut rows: Vec<(String, u32, u32, u32, String)> = Vec::new();
+        rows.push((
+            "Author".to_string(),
+            0,
+            0,
+            0,
+            "Distribution (%)".to_string(),
+        ));
+
+        for stats in output.iter() {
+            let files_pct = format!("{:.1}", stats.perc_files * 100.0);
+            let commits_pct = format!("{:.1}", stats.perc_commits * 100.0);
+            let lines_pct = format!("{:.1}", stats.perc_lines * 100.0);
+            let distribution = format!("{files_pct}");
+
+            rows.push((
+                stats.author.clone(),
+                stats.file_count,
+                stats.commits_count,
+                stats.lines,
+                distribution,
+            ));
+        }
+
+        let table = Table::new(rows);
+        println!("{table}");
+
+        Ok(())
+    }
+
+    fn write_csv(&self, output: Vec<AuthorStats>, file_name: Option<String>) -> Result<()> {
+        let writer: Box<dyn Write> = match file_name {
+            Some(f) => Box::new(File::create(f)?),
+            None => Box::new(io::stdout()),
+        };
+
+        let mut wrt = Writer::from_writer(writer);
+        wrt.write_record([
+            "Author",
+            "Files",
+            "Commits",
+            "LOC",
+            "Distribution (%) - Files",
+            "Distribution (%) - Commits",
+            "Distribution (%) - LoC",
+        ])?;
+
+        for stats in output.iter() {
+            wrt.serialize([
+                stats.author.clone(),
+                stats.file_count.to_string(),
+                stats.commits_count.to_string(),
+                stats.lines.to_string(),
+                format!("{:.1}", stats.perc_files * 100.0),
+                format!("{:.1}", stats.perc_commits * 100.0),
+                format!("{:.1}", stats.perc_lines * 100.0),
+            ])?;
+        }
+
+        wrt.flush()?;
+        Ok(())
+    }
+
+    async fn process_files(
+        &self,
+        file_names: Vec<String>,
+        earliest_commit: Option<Vec<u8>>,
+        latest_commit: Option<Vec<u8>>,
+    ) -> Result<Vec<BlameEntry>> {
+        let processor = BlameProcessor::new(self.args.path.clone(), earliest_commit, latest_commit);
+
+        let progress = ProgressBar::new(file_names.len() as u64);
+        let progress = Arc::new(std::sync::RwLock::new(progress));
+
+        let mut tasks = Vec::new();
+
+        for file_name in file_names {
+            let processor = processor.clone();
+            let progress = progress.clone();
+
+            tasks.push(tokio::spawn(async move {
+                processor
+                    .process(file_name.clone())
+                    .await
+                    .inspect(|_result| {
+                        progress.write().unwrap().inc(1);
+                    })
+                    .map_err(|err| {
+                        error!("Error processing file {file_name}: {err}");
+                        err
+                    })
+            }));
+        }
+
+        let results = futures::future::join_all(tasks).await;
+        let blame_entries: Vec<BlameEntry> = results
+            .into_iter()
+            .filter_map(|r| r.ok())
+            .filter_map(|r| r.ok())
+            .flatten()
+            .collect();
+
+        progress.write().unwrap().finish();
+        Ok(blame_entries)
+    }
+
+    fn calculate_stats(
+        &self,
+        blame_entries: Vec<BlameEntry>,
+        restrict_authors: Option<Vec<String>>,
+    ) -> (Vec<AuthorStats>, i32, usize, usize) {
+        let mut author_stats: HashMap<String, AuthorStats> = HashMap::new();
+        let mut total_commits = HashSet::new();
+        let mut total_lines: u32 = 0;
+
+        for entry in blame_entries {
+            if let Some(ra) = &restrict_authors {
+                if ra.contains(&entry.author) {
+                    continue;
+                }
+            }
+
+            let stats = match author_stats.entry(entry.author.clone()) {
+                Entry::Vacant(e) => e.insert(AuthorStats::new()),
+                Entry::Occupied(e) => e.into_mut(),
+            };
+
+            stats.commits.push(entry.commit_id.clone());
+            total_commits.insert(entry.commit_id);
+            stats.filenames.push(entry.file_name);
+            stats.lines += entry.lines as u32;
+            total_lines += entry.lines;
+        }
+
+        let total_files = author_stats.values().map(|s| s.filenames.len()).sum();
+
+        let mut output: Vec<AuthorStats> = author_stats
+            .into_iter()
+            .map(|(author, mut stats)| {
+                stats.author = author;
+                stats.commits_count = stats.commits.len() as u32;
+                stats.file_count = stats.filenames.len() as u32;
+                stats.perc_files = stats.file_count as f64 / total_files as f64;
+                stats.perc_commits = stats.commits_count as f64 / total_commits.len() as f64;
+                stats.perc_lines = stats.lines as f64 / total_lines as f64;
+                stats
+            })
+            .collect();
+
+        match self.args.sort.as_deref() {
+            Some("loc") => output.sort_by(|a, b| b.lines.cmp(&a.lines)),
+            Some("files") => output.sort_by(|a, b| b.file_count.cmp(&a.file_count)),
+            _ => output.sort_by(|a, b| b.commits_count.cmp(&a.commits_count)),
+        }
+
+        (output, total_lines as i32, total_files, total_commits.len())
+    }
+}
+
+impl Processable<()> for Fame {
+    fn process(&self) -> Result<()> {
+        let start_date = if let Some(start_day_back) = self.args.start_day_back {
+            Local::now()
+                .naive_local()
+                .checked_sub_days(Days::new(start_day_back as u64))
+        } else {
+            Some(NaiveDateTime::MIN)
+        };
+        let end_date = if let Some(end_day_back) = self.args.end_day_back {
+            Local::now()
+                .naive_local()
+                .checked_sub_days(Days::new(end_day_back as u64))
+        } else {
+            Some(NaiveDateTime::MAX)
+        };
+
+        info!("start_date = {start_date:?}");
+        info!("end_date = {end_date:?}");
+
+        if start_date.is_none() || end_date.is_none() {
+            return Err(anyhow::anyhow!("start_date or end_date is None"));
+        }
+
+        let (earliest_commit, latest_commit) =
+            grit_utils::find_commit_range(&self.args.path, start_date, end_date)?;
+
+        info!("Commit range: {earliest_commit:?} to {latest_commit:?}");
+
+        let restrict_authors =
+            grit_utils::convert_string_list_to_vec(self.args.restrict_authors.clone());
+        let file_names = grit_utils::generate_file_list(
+            &self.args.path,
+            self.args.include.clone(),
+            self.args.exclude.clone(),
+        )?;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .context("Failed to create tokio runtime")?;
+
+        let blame_entries =
+            rt.block_on(self.process_files(file_names, earliest_commit, latest_commit))?;
+
+        let (output, total_lines, total_files, total_commits) =
+            self.calculate_stats(blame_entries, restrict_authors);
+
+        if self.args.csv {
+            self.write_csv(output, self.args.file.clone())?;
+        } else {
+            self.print_table(output, total_lines, total_files, total_commits)?;
+        }
+
+        Ok(())
+    }
+}
