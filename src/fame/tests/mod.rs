@@ -1,12 +1,12 @@
 use crate::Processable;
 use crate::fame::args::fame_args::FameArgs;
 use crate::fame::processor::fame::Fame;
+use log::LevelFilter;
 use std::time::Instant;
+use tempfile::TempDir;
 
 mod tests {
     use super::*;
-    use log::LevelFilter;
-    use tempfile::TempDir;
 
     const LOG_LEVEL: LevelFilter = LevelFilter::Info;
 

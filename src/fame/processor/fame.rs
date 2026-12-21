@@ -4,12 +4,10 @@ use std::collections::hash_map::Entry;
 use std::io;
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::RwLock;
 
 use anyhow::{Context, Result};
 use log::{error, info};
 use tabled::Table;
-use tabled::row;
 
 use crate::fame::args::fame_args::FameArgs;
 use crate::fame::models::author_stats::AuthorStats;
@@ -55,8 +53,6 @@ impl Fame {
 
         for stats in output.iter() {
             let files_pct = format!("{:.1}", stats.perc_files * 100.0);
-            let commits_pct = format!("{:.1}", stats.perc_commits * 100.0);
-            let lines_pct = format!("{:.1}", stats.perc_lines * 100.0);
             let distribution = format!("{files_pct}");
 
             rows.push((

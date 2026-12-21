@@ -12,8 +12,10 @@
 pub mod args;
 pub mod models;
 pub mod processor;
-pub mod tests;
 pub mod utils;
+
+#[cfg(test)]
+mod tests;
 
 // Re-export for convenience
 pub use args::fame_args::FameArgs;
