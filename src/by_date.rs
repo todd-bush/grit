@@ -1,7 +1,7 @@
 use super::Processable;
 use crate::utils::grit_utils;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Weekday};
+use chrono::{DateTime, Datelike, Duration, Local, Weekday};
 use git2::Repository;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
@@ -42,11 +42,11 @@ impl ByDateArgs {
 #[derive(PartialOrd, PartialEq, Clone, Debug)]
 struct CommitDay {
     date: DateTime<Local>,
-    count: f32,
+    count: i64,
 }
 
 impl CommitDay {
-    fn new(date: DateTime<Local>, count: f32) -> Self {
+    fn new(date: DateTime<Local>, count: i64) -> Self {
         Self { date, count }
     }
 }
@@ -92,10 +92,10 @@ impl ByDate {
             let dt = grit_utils::convert_git_time(&commit.time());
             let truncated_dt = grit_utils::truncate_date(dt);
             let entry = match output_map.entry(truncated_dt) {
-                Vacant(entry) => entry.insert(CommitDay::new(truncated_dt, 0.0)),
+                Vacant(entry) => entry.insert(CommitDay::new(truncated_dt, 0)),
                 Occupied(entry) => entry.into_mut(),
             };
-            entry.count += 1.0;
+            entry.count += 1;
         }
 
         let mut output: Vec<CommitDay> = output_map.into_values().collect();
@@ -110,8 +110,11 @@ impl ByDate {
 
     /// Checks if a timestamp falls on a weekend
     fn is_weekend(&self, ts: i64) -> bool {
-        let dt = Local.from_utc_datetime(&DateTime::from_timestamp(ts, 0).unwrap().naive_utc());
-        dt.weekday() == Weekday::Sun || dt.weekday() == Weekday::Sat
+        let dt = DateTime::from_timestamp(ts, 0)
+            .expect("timestamp out of range")
+            .with_timezone(&Local);
+        let weekday = dt.weekday();
+        matches!(weekday, Weekday::Sat | Weekday::Sun)
     }
 
     /// Fills in missing dates with zero counts
@@ -122,12 +125,12 @@ impl ByDate {
 
         let start_date = input[0].date;
         let end_date = input[input.len() - 1].date;
-        let mut date_map: HashMap<DateTime<Local>, f32> =
+        let mut date_map: HashMap<DateTime<Local>, i64> =
             input.into_iter().map(|day| (day.date, day.count)).collect();
 
         let mut current_date = start_date;
         while current_date <= end_date {
-            date_map.entry(current_date).or_insert(0.0);
+            date_map.entry(current_date).or_insert(0);
             current_date = current_date.add(Duration::days(1));
         }
 
@@ -146,14 +149,14 @@ impl ByDate {
             None => Box::new(io::stdout()),
         };
 
-        let mut total_count = 0.0;
+        let mut total_count = 0;
         for day in output.iter() {
             let date_str = grit_utils::format_date(day.date);
-            writeln!(writer, "{}: {}", date_str, day.count as i32)?;
+            writeln!(writer, "{}: {}", date_str, day.count)?;
             total_count += day.count;
         }
 
-        writeln!(writer, "\nTotal: {}", total_count as i32)?;
+        writeln!(writer, "\nTotal: {}", total_count)?;
         writer.flush()?;
 
         Ok(())
@@ -171,7 +174,7 @@ impl Processable<()> for ByDate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, NaiveDateTime};
+    use chrono::{NaiveDate, NaiveDateTime, TimeZone};
     use log::LevelFilter;
     use std::time::Instant;
     use tempfile::TempDir;
@@ -275,8 +278,8 @@ mod tests {
         let bd = ByDate::new(args);
 
         let test_data: Vec<CommitDay> = [
-            CommitDay::new(parse_date("2020-03-13"), 15.0),
-            CommitDay::new(parse_date("2020-03-16"), 45.0),
+            CommitDay::new(parse_date("2020-03-13"), 15),
+            CommitDay::new(parse_date("2020-03-16"), 45),
         ]
         .to_vec();
 
@@ -287,7 +290,7 @@ mod tests {
         println!("test_fill_date_gaps done in {duration:?}");
 
         assert_eq!(test_out.len(), 4);
-        assert_eq!(test_out[2].count, 0.0);
+        assert_eq!(test_out[2].count, 0);
     }
 
     #[test]
@@ -308,8 +311,8 @@ mod tests {
         let bd = ByDate::new(args);
 
         let test_data: Vec<CommitDay> = [
-            CommitDay::new(parse_date("2020-03-13"), 15.0),
-            CommitDay::new(parse_date("2020-03-16"), 45.0),
+            CommitDay::new(parse_date("2020-03-13"), 15),
+            CommitDay::new(parse_date("2020-03-16"), 45),
         ]
         .to_vec();
 
