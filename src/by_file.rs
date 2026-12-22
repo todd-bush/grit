@@ -5,7 +5,6 @@ use chrono::DateTime;
 use chrono::offset::Local;
 use csv::Writer;
 use git2::Repository;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::fs::File;
@@ -53,19 +52,6 @@ impl FileContribution {
             date,
             lines: 0.0,
         }
-    }
-}
-
-/// Converts a collection of FileContributions into a BTreeMap for charting
-impl FromIterator<FileContribution> for BTreeMap<String, Vec<f32>> {
-    fn from_iter<T: IntoIterator<Item = FileContribution>>(iter: T) -> Self {
-        let mut map = BTreeMap::new();
-        for item in iter {
-            map.entry(grit_utils::format_date(item.date))
-                .or_insert_with(Vec::new)
-                .push(item.lines);
-        }
-        map
     }
 }
 
@@ -156,6 +142,7 @@ impl Processable<()> for ByFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
     use log::LevelFilter;
     use tempfile::TempDir;
 
@@ -185,5 +172,49 @@ mod tests {
         };
 
         assert!(result, "See error above");
+    }
+
+    #[test]
+    fn test_display_csv_to_file() {
+        crate::grit_test::set_test_logging(LOG_LEVEL);
+
+        let td = TempDir::new().unwrap();
+        let out_path = td.path().join("by_file_out.csv");
+
+        let args = ByFileArgs::new(
+            String::from("path"),
+            String::from("src/by_date.rs"),
+            Some(out_path.to_str().unwrap().to_string()),
+            None,
+        );
+
+        let bf = ByFile::new(args);
+
+        let base = Local.timestamp_opt(0, 0).unwrap();
+
+        let test_data: Vec<FileContribution> = [
+            FileContribution {
+                author: String::from("alice"),
+                date: base,
+                lines: 15.0,
+            },
+            FileContribution {
+                author: String::from("bob"),
+                date: base,
+                lines: 5.0,
+            },
+        ]
+        .to_vec();
+
+        let result = bf.display_csv(test_data);
+        assert!(result.is_ok(), "display_csv to file failed: {result:?}");
+
+        let contents = std::fs::read_to_string(&out_path).unwrap();
+        assert!(
+            contents.contains("author,date,lines"),
+            "missing csv header: {contents}"
+        );
+        assert!(contents.contains("alice"), "missing alice row: {contents}");
+        assert!(contents.contains("bob"), "missing bob row: {contents}");
     }
 }

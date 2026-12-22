@@ -111,15 +111,19 @@ impl EffortProcessor {
 
         for hunk in blame.iter() {
             let commit_id = hunk.final_commit_id();
-            let commit = repo.find_commit(commit_id)?;
-            let commit_date = grit_utils::convert_git_time(&commit.time());
 
+            // Check the restrict list first, using the hunk's own signature so an
+            // excluded author skips the find_commit / convert_git_time work below.
             if let Some(v) = &self.restrict_authors {
-                let name: String = commit.clone().author().name().unwrap().to_string();
+                let name: String =
+                    String::from_utf8_lossy(hunk.final_signature().name_bytes()).to_string();
                 if v.iter().any(|a| a == &name) {
-                    break;
+                    continue;
                 }
             }
+
+            let commit = repo.find_commit(commit_id)?;
+            let commit_date = grit_utils::convert_git_time(&commit.time());
 
             effort_commits.insert(commit_id.to_string());
             effort_dates.insert(commit_date);
@@ -325,5 +329,163 @@ mod tests {
         let e = Effort::new(ea);
 
         let _result = e.process();
+    }
+
+    #[test]
+    fn test_restrict_author_excludes_hunk_not_file() {
+        crate::grit_test::set_test_logging(LOG_LEVEL);
+
+        let td = TempDir::new().unwrap();
+        build_two_author_repo(&td);
+
+        let ep = EffortProcessor::new(
+            td.path().to_str().unwrap().to_string(),
+            None,
+            None,
+            Some(vec![String::from("alice")]),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = rt.block_on(ep.process_file("a.txt")).unwrap();
+
+        // alice owns line 1, bob owns line 2. Excluding alice must drop only
+        // alice's hunk, leaving bob's commit counted. The old `break` aborted
+        // the whole loop at alice's (first) hunk, yielding 0.
+        assert_eq!(
+            result.commits, 1,
+            "excluding an author must not zero the file"
+        );
+    }
+
+    /// Builds a two-commit repo where alice creates the first line of
+    /// `a.txt` and bob appends the second, so the two lines blame to different
+    /// authors in file order.
+    fn build_two_author_repo(td: &TempDir) -> Repository {
+        use git2::Signature;
+        use std::io::Write as _;
+
+        let repo = Repository::init(td.path()).unwrap();
+
+        std::fs::write(td.path().join("a.txt"), "line1\n").unwrap();
+        let c1 = {
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("a.txt")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let sig = Signature::now("alice", "alice@example.com").unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "alice", &tree, &[])
+                .unwrap()
+        };
+
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(td.path().join("a.txt"))
+                .unwrap();
+            f.write_all(b"line2\n").unwrap();
+        }
+        let _c2 = {
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("a.txt")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let sig = Signature::now("bob", "bob@example.com").unwrap();
+            let parent = repo.find_commit(c1).unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "bob", &tree, &[&parent])
+                .unwrap()
+        };
+
+        repo
+    }
+
+    #[test]
+    fn test_effort_commit_range() {
+        crate::grit_test::set_test_logging(LOG_LEVEL);
+
+        let td = TempDir::new().unwrap();
+        let oids = build_three_commit_repo(&td);
+        let path = td.path().to_str().unwrap().to_string();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        // No range: every commit is blamed.
+        let unbounded = EffortProcessor::new(path.clone(), None, None, None);
+        let all = rt.block_on(unbounded.process_file("a.txt")).unwrap();
+        assert_eq!(all.commits, 3, "unbounded blame sees all three commits");
+
+        // A full range (oldest..newest) is a no-op and must still see all three.
+        let full = EffortProcessor::new(
+            path.clone(),
+            Some(oids[0].as_bytes().to_vec()),
+            Some(oids[2].as_bytes().to_vec()),
+            None,
+        );
+        let full_res = rt.block_on(full.process_file("a.txt")).unwrap();
+        assert_eq!(full_res.commits, 3, "full range is a no-op");
+
+        // Bounding the newest commit to the middle commit must run the Some arms
+        // and drop the newest commit from the blame.
+        let newest =
+            EffortProcessor::new(path.clone(), None, Some(oids[1].as_bytes().to_vec()), None);
+        let newest_res = rt.block_on(newest.process_file("a.txt")).unwrap();
+        assert!(
+            newest_res.commits < all.commits,
+            "newest_commit bound must exclude at least one commit; got {}",
+            newest_res.commits
+        );
+
+        // Bounding the oldest commit to the middle commit must run the Some arm
+        // and drop the oldest commit from the blame.
+        let oldest =
+            EffortProcessor::new(path.clone(), Some(oids[1].as_bytes().to_vec()), None, None);
+        let oldest_res = rt.block_on(oldest.process_file("a.txt")).unwrap();
+        assert!(
+            oldest_res.commits < all.commits,
+            "oldest_commit bound must exclude at least one commit; got {}",
+            oldest_res.commits
+        );
+    }
+
+    /// Builds a three-commit repo where alice, bob, and charlie each append one
+    /// line to `a.txt`, and returns the commit OIDs in chronological order so a
+    /// test can build a blame range from them.
+    fn build_three_commit_repo(td: &TempDir) -> Vec<Oid> {
+        use git2::Signature;
+        use std::io::Write as _;
+
+        let repo = Repository::init(td.path()).unwrap();
+        let mut oids: Vec<Oid> = Vec::new();
+
+        for author in ["alice", "bob", "charlie"] {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(td.path().join("a.txt"))
+                .unwrap();
+            f.write_all(format!("{author}\n").as_bytes()).unwrap();
+            drop(f);
+
+            let oid = {
+                let mut index = repo.index().unwrap();
+                index.add_path(Path::new("a.txt")).unwrap();
+                index.write().unwrap();
+                let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+                let sig = Signature::now(author, "a@example.com").unwrap();
+                let parent_commit = oids.last().map(|oid| repo.find_commit(*oid).unwrap());
+                let parents_ref: &[&git2::Commit] = match parent_commit.as_ref() {
+                    Some(p) => &[p],
+                    None => &[],
+                };
+                repo.commit(Some("HEAD"), &sig, &sig, author, &tree, parents_ref)
+                    .unwrap()
+            };
+            oids.push(oid);
+        }
+
+        oids
     }
 }
