@@ -290,6 +290,50 @@ mod tests {
         assert_eq!(test_out[2].count, 0.0);
     }
 
+    #[test]
+    fn test_display_text_output_to_file() {
+        crate::grit_test::set_test_logging(LOG_LEVEL);
+
+        let td = TempDir::new().unwrap();
+        let out_path = td.path().join("by_date_out.txt");
+
+        let args = ByDateArgs::new(
+            String::from("path"),
+            Some(out_path.to_str().unwrap().to_string()),
+            false,
+            false,
+            None,
+        );
+
+        let bd = ByDate::new(args);
+
+        let test_data: Vec<CommitDay> = [
+            CommitDay::new(parse_date("2020-03-13"), 15.0),
+            CommitDay::new(parse_date("2020-03-16"), 45.0),
+        ]
+        .to_vec();
+
+        let result = bd.display_text_output(test_data);
+        assert!(
+            result.is_ok(),
+            "display_text_output to file failed: {result:?}"
+        );
+
+        let contents = std::fs::read_to_string(&out_path).unwrap();
+        assert!(
+            contents.contains("2020-03-13: 15"),
+            "missing per-day line: {contents}"
+        );
+        assert!(
+            contents.contains("2020-03-16: 45"),
+            "missing per-day line: {contents}"
+        );
+        assert!(
+            contents.contains("Total: 60"),
+            "missing total line: {contents}"
+        );
+    }
+
     fn parse_date(date_str: &str) -> DateTime<Local> {
         crate::grit_test::set_test_logging(LOG_LEVEL);
         let naive_date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").unwrap();
