@@ -178,136 +178,65 @@ mod tests {
 
     const LOG_LEVEL: LevelFilter = LevelFilter::Info;
 
-    #[test]
-    fn test_by_date_no_end() {
+    /// Runs process() against a freshly cloned test repo and asserts it
+    /// succeeds. Each test supplies its own ByDateArgs via make_args (which
+    /// receives the repo path); the shared logging, init, timing, and assert
+    /// dance lives here.
+    fn assert_process_ok(label: &str, make_args: impl FnOnce(&str) -> ByDateArgs) {
         crate::grit_test::set_test_logging(LOG_LEVEL);
 
         let td: TempDir = crate::grit_test::init_repo();
         let path = td.path().to_str().unwrap();
 
-        let args = ByDateArgs::new(String::from(path), None, false, false, None);
-
-        let bd = ByDate::new(args);
+        let bd = ByDate::new(make_args(path));
 
         let start = Instant::now();
 
         let result = match bd.process() {
             Ok(()) => true,
             Err(e) => {
-                error!("Error in test_by_date_no_end: {e:?}");
+                error!("Error in {label}: {e:?}");
                 false
             }
         };
 
-        println!("completed test_by_date_no_ends in {:?}", start.elapsed());
+        println!("completed {label} in {:?}", start.elapsed());
 
-        assert!(result, "test_by_date_no_ends resut {result}");
+        assert!(result, "{label} resut {result}");
+    }
+
+    #[test]
+    fn test_by_date_no_end() {
+        assert_process_ok("test_by_date_no_end", |path| {
+            ByDateArgs::new(String::from(path), None, false, false, None)
+        });
     }
 
     #[test]
     fn test_by_date_no_weekends() {
-        crate::grit_test::set_test_logging(LOG_LEVEL);
-
-        let td: TempDir = crate::grit_test::init_repo();
-        let path = td.path().to_str().unwrap();
-
-        let start = Instant::now();
-
-        let args = ByDateArgs::new(String::from(path), None, true, false, None);
-
-        let bd = ByDate::new(args);
-
-        let result = match bd.process() {
-            Ok(()) => true,
-            Err(_e) => false,
-        };
-
-        println!(
-            "completed test_by_date_no_weekends in {:?}",
-            start.elapsed()
-        );
-
-        assert!(result, "test_by_date_no_weekends resut {result}");
-    }
-
-    #[test]
-    fn test_by_date_end_date_only() {
-        crate::grit_test::set_test_logging(LOG_LEVEL);
-
-        let td: TempDir = crate::grit_test::init_repo();
-        let path = td.path().to_str().unwrap();
-
-        let args = ByDateArgs::new(String::from(path), None, false, false, None);
-
-        let bd = ByDate::new(args);
-
-        let start = Instant::now();
-
-        let result = match bd.process() {
-            Ok(()) => true,
-            Err(_e) => false,
-        };
-
-        println!(
-            "completed test_by_date_end_date_only in {:?}",
-            start.elapsed()
-        );
-
-        assert!(result, "test_by_date_end_date_only resut {result}");
+        assert_process_ok("test_by_date_no_weekends", |path| {
+            ByDateArgs::new(String::from(path), None, true, false, None)
+        });
     }
 
     #[test]
     fn test_restrict_author() {
-        crate::grit_test::set_test_logging(LOG_LEVEL);
-        let td: TempDir = crate::grit_test::init_repo();
-        let path = td.path().to_str().unwrap();
-
-        let start = Instant::now();
-
-        let args = ByDateArgs::new(
-            String::from(path),
-            None,
-            false,
-            false,
-            Some(String::from("todd-bush-ln")),
-        );
-
-        let bd = ByDate::new(args);
-
-        let result = match bd.process() {
-            Ok(()) => true,
-            Err(_e) => false,
-        };
-
-        println!("completed test_restrict_author in {:?}", start.elapsed());
-
-        assert!(result, "test_restrict_author resut {result}");
+        assert_process_ok("test_restrict_author", |path| {
+            ByDateArgs::new(
+                String::from(path),
+                None,
+                false,
+                false,
+                Some(String::from("todd-bush-ln")),
+            )
+        });
     }
 
     #[test]
     fn test_by_date_image() {
-        crate::grit_test::set_test_logging(LOG_LEVEL);
-
-        let td: TempDir = crate::grit_test::init_repo();
-        let path = td.path().to_str().unwrap();
-
-        let args = ByDateArgs::new(String::from(path), None, true, true, None);
-
-        let start = Instant::now();
-
-        let bd = ByDate::new(args);
-
-        let result = match bd.process() {
-            Ok(()) => true,
-            Err(_e) => false,
-        };
-
-        println!(
-            "completed test_by_date_end_date_only_image in {:?}",
-            start.elapsed()
-        );
-
-        assert!(result, "test_by_date_image resut {result}");
+        assert_process_ok("test_by_date_image", |path| {
+            ByDateArgs::new(String::from(path), None, true, true, None)
+        });
     }
 
     #[test]
