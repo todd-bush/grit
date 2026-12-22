@@ -3,8 +3,8 @@ use crate::utils::grit_utils;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Weekday};
 use git2::Repository;
+use std::collections::HashMap;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
-use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io;
 use std::io::Write;
@@ -48,19 +48,6 @@ struct CommitDay {
 impl CommitDay {
     fn new(date: DateTime<Local>, count: f32) -> Self {
         Self { date, count }
-    }
-}
-
-/// Converts a collection of CommitDays into a BTreeMap for charting
-impl FromIterator<CommitDay> for BTreeMap<String, Vec<f32>> {
-    fn from_iter<T: IntoIterator<Item = CommitDay>>(iter: T) -> Self {
-        let mut map = BTreeMap::new();
-        for day in iter {
-            map.entry(grit_utils::format_date(day.date))
-                .or_insert_with(Vec::new)
-                .push(day.count);
-        }
-        map
     }
 }
 
