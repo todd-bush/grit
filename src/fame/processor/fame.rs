@@ -174,7 +174,7 @@ impl Fame {
         &self,
         blame_entries: Vec<BlameEntry>,
         restrict_authors: Option<Vec<String>>,
-    ) -> (Vec<AuthorStats>, i32, usize, usize) {
+    ) -> Result<(Vec<AuthorStats>, i32, usize, usize)> {
         let mut author_stats: HashMap<String, AuthorStats> = HashMap::new();
         let mut total_commits = HashSet::new();
         let mut total_lines: u32 = 0;
@@ -194,7 +194,7 @@ impl Fame {
             stats.commits.push(entry.commit_id.clone());
             total_commits.insert(entry.commit_id);
             stats.filenames.push(entry.file_name);
-            stats.lines += entry.lines as u32;
+            stats.lines += entry.lines;
             total_lines += entry.lines;
         }
 
@@ -204,8 +204,16 @@ impl Fame {
             .into_iter()
             .map(|(author, mut stats)| {
                 stats.author = author;
-                stats.commits_count = stats.commits.len() as u32;
-                stats.file_count = stats.filenames.len() as u32;
+                stats.commits_count = stats
+                    .commits
+                    .len()
+                    .try_into()
+                    .context("commits_count overflow")?;
+                stats.file_count = stats
+                    .filenames
+                    .len()
+                    .try_into()
+                    .context("file_count overflow")?;
                 stats.perc_files = if total_files == 0 {
                     0.0
                 } else {
@@ -221,9 +229,10 @@ impl Fame {
                 } else {
                     stats.lines as f64 / total_lines as f64
                 };
-                stats
+                Ok(stats)
             })
-            .collect();
+            .collect::<Result<Vec<AuthorStats>, anyhow::Error>>()
+            .context("Failed to calculate stats")?;
 
         match self.args.sort.as_deref() {
             Some("loc") => output.sort_by(|a, b| b.lines.cmp(&a.lines)),
@@ -231,7 +240,9 @@ impl Fame {
             _ => output.sort_by(|a, b| b.commits_count.cmp(&a.commits_count)),
         }
 
-        (output, total_lines as i32, total_files, total_commits.len())
+        let total_lines_i32 = total_lines.try_into().context("total_lines overflow")?;
+
+        Ok((output, total_lines_i32, total_files, total_commits.len()))
     }
 }
 
@@ -280,7 +291,7 @@ impl Processable<()> for Fame {
             rt.block_on(self.process_files(file_names, earliest_commit, latest_commit))?;
 
         let (output, total_lines, total_files, total_commits) =
-            self.calculate_stats(blame_entries, restrict_authors);
+            self.calculate_stats(blame_entries, restrict_authors)?;
 
         if self.args.csv {
             self.write_csv(output, self.args.file.clone())?;
