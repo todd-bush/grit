@@ -144,6 +144,26 @@ pub mod grit_utils {
 
     type CommitRange = (Option<Vec<u8>>, Option<Vec<u8>>);
 
+    /// Configures blame options with the given commit range bytes.
+    /// Shared by BlameProcessor and EffortProcessor to avoid duplication.
+    pub fn configure_blame_options(
+        options: &mut git2::BlameOptions,
+        earliest_commit: Option<&[u8]>,
+        latest_commit: Option<&[u8]>,
+    ) -> Result<()> {
+        if let Some(ev) = earliest_commit {
+            let oid = git2::Oid::from_bytes(ev)?;
+            options.oldest_commit(oid);
+        }
+
+        if let Some(ov) = latest_commit {
+            let oid = git2::Oid::from_bytes(ov)?;
+            options.newest_commit(oid);
+        }
+
+        Ok(())
+    }
+
     pub fn find_commit_range(
         repo_path: &str,
         start_date: Option<NaiveDateTime>,

@@ -1,11 +1,12 @@
 use super::Processable;
 use crate::utils::grit_utils;
+use crate::utils::grit_utils::configure_blame_options;
 use anyhow::Result;
 use chrono::offset::Local;
 use chrono::{DateTime, Days};
 use csv::Writer;
 use futures::future::join_all;
-use git2::{BlameOptions, Oid, Repository};
+use git2::{BlameOptions, Repository};
 use indicatif::ProgressBar;
 use prettytable::{Table, format, row};
 use std::collections::HashSet;
@@ -88,26 +89,16 @@ impl EffortProcessor {
 
     async fn process_file(&self, file_name: &str) -> Result<EffortOutput> {
         let repo = Repository::open(&self.path)?;
-        let mut bo = BlameOptions::new();
+        let file_path = Path::new(file_name);
 
-        bo.track_copies_any_commit_copies(false);
+        let mut options = BlameOptions::new();
+        options.track_copies_any_commit_copies(false);
+        configure_blame_options(&mut options, self.earliest_commit.as_deref(), self.latest_commit.as_deref())?;
 
-        if let Some(ev) = &self.earliest_commit {
-            let oid: Oid = Oid::from_bytes(ev)?;
-            bo.oldest_commit(oid);
-        };
-
-        if let Some(ov) = &self.latest_commit {
-            let oid: Oid = Oid::from_bytes(ov)?;
-            bo.newest_commit(oid);
-        };
+        let blame = repo.blame_file(file_path, Some(&mut options))?;
 
         let mut effort_commits: HashSet<String> = HashSet::new();
         let mut effort_dates: HashSet<DateTime<Local>> = HashSet::new();
-
-        let file_path = Path::new(file_name);
-
-        let blame = repo.blame_file(file_path, Some(&mut bo))?;
 
         for hunk in blame.iter() {
             let commit_id = hunk.final_commit_id();
@@ -267,11 +258,12 @@ impl Processable<()> for Effort {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use log::LevelFilter;
-    use tempfile::TempDir;
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use git2::Oid;
+        use log::LevelFilter;
+        use tempfile::TempDir;
 
     const LOG_LEVEL: LevelFilter = LevelFilter::Info;
 

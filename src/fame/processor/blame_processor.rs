@@ -1,20 +1,20 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::path::Path;
 
 use anyhow::{Context, Result};
-use git2::{BlameOptions, Oid, Repository};
+use git2::{BlameOptions, Repository};
 use log::info;
+use std::path::Path;
 use std::time::Instant;
 
 use crate::fame::models::blame_entry::BlameEntry;
+use crate::utils::grit_utils::configure_blame_options;
 
 #[derive(Clone)]
 pub struct BlameProcessor {
     path: String,
     earliest_commit: Option<Vec<u8>>,
     latest_commit: Option<Vec<u8>>,
-    // restrict_authors removed: field was never used
 }
 
 impl BlameProcessor {
@@ -38,16 +38,7 @@ impl BlameProcessor {
         let start = Instant::now();
 
         let mut options = BlameOptions::new();
-
-        if let Some(ev) = &self.earliest_commit {
-            let oid = Oid::from_bytes(ev)?;
-            options.oldest_commit(oid);
-        }
-
-        if let Some(ov) = &self.latest_commit {
-            let oid = Oid::from_bytes(ov)?;
-            options.newest_commit(oid);
-        }
+        configure_blame_options(&mut options, self.earliest_commit.as_deref(), self.latest_commit.as_deref())?;
 
         let blame = repo.blame_file(file_path, Some(&mut options))?;
         let mut blame_map: HashMap<String, BlameEntry> = HashMap::new();
