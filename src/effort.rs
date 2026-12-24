@@ -8,7 +8,7 @@ use csv::Writer;
 use futures::future::join_all;
 use git2::{BlameOptions, Repository};
 use indicatif::ProgressBar;
-use prettytable::{Table, format, row};
+use prettytable::{format, row, Table};
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
@@ -93,7 +93,11 @@ impl EffortProcessor {
 
         let mut options = BlameOptions::new();
         options.track_copies_any_commit_copies(false);
-        configure_blame_options(&mut options, self.earliest_commit.as_deref(), self.latest_commit.as_deref())?;
+        configure_blame_options(
+            &mut options,
+            self.earliest_commit.as_deref(),
+            self.latest_commit.as_deref(),
+        )?;
 
         let mut effort_commits: HashSet<String> = HashSet::new();
         let mut effort_dates: HashSet<DateTime<Local>> = HashSet::new();
@@ -261,12 +265,12 @@ impl Processable<()> for Effort {
     }
 }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use git2::Oid;
-        use log::LevelFilter;
-        use tempfile::TempDir;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git2::Oid;
+    use log::LevelFilter;
+    use tempfile::TempDir;
 
     const LOG_LEVEL: LevelFilter = LevelFilter::Info;
 

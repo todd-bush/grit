@@ -1,6 +1,6 @@
-use crate::Processable;
 use crate::fame::args::fame_args::FameArgs;
 use crate::fame::processor::fame::Fame;
+use crate::Processable;
 use log::LevelFilter;
 use std::time::Instant;
 use tempfile::TempDir;

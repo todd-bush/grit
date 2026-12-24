@@ -1,6 +1,6 @@
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::collections::hash_map::Entry;
 use std::io;
 use std::io::Write;
 use std::sync::Arc;
@@ -109,7 +109,8 @@ impl Fame {
         earliest_commit: Option<Vec<u8>>,
         latest_commit: Option<Vec<u8>>,
     ) -> Result<Vec<BlameEntry>> {
-        let processor = BlameProcessor::new(self.args.path.clone(), earliest_commit, latest_commit)?;
+        let processor =
+            BlameProcessor::new(self.args.path.clone(), earliest_commit, latest_commit)?;
 
         let total_files = file_names.len();
         let progress = ProgressBar::new(total_files as u64);

@@ -1,8 +1,8 @@
-use crate::Processable;
 use crate::by_date::{ByDate, ByDateArgs};
 use crate::by_file::{ByFile, ByFileArgs};
 use crate::effort::{Effort, EffortArgs};
 use crate::fame::{Fame, FameArgs};
+use crate::Processable;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 

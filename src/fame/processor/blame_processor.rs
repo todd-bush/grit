@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -38,7 +38,11 @@ impl BlameProcessor {
         let start = Instant::now();
 
         let mut options = BlameOptions::new();
-        configure_blame_options(&mut options, self.earliest_commit.as_deref(), self.latest_commit.as_deref())?;
+        configure_blame_options(
+            &mut options,
+            self.earliest_commit.as_deref(),
+            self.latest_commit.as_deref(),
+        )?;
 
         let mut blame_map: HashMap<String, BlameEntry> = HashMap::new();
 
