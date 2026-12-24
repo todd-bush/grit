@@ -1,17 +1,18 @@
 use super::Processable;
 use crate::utils::grit_utils;
+use crate::utils::grit_utils::configure_blame_options;
 use anyhow::Result;
 use chrono::offset::Local;
 use chrono::{DateTime, Days};
 use csv::Writer;
 use futures::future::join_all;
-use git2::{BlameOptions, Oid, Repository};
+use git2::{BlameOptions, Repository};
 use indicatif::ProgressBar;
-use prettytable::{Table, format, row};
+use prettytable::{format, row, Table};
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 pub struct EffortArgs {
@@ -65,7 +66,7 @@ impl EffortOutput {
 
 #[derive(Clone)]
 struct EffortProcessor {
-    path: String,
+    repo: Arc<Mutex<Repository>>,
     earliest_commit: Option<Vec<u8>>,
     latest_commit: Option<Vec<u8>>,
     restrict_authors: Option<Vec<String>>,
@@ -77,56 +78,53 @@ impl EffortProcessor {
         earliest_commit: Option<Vec<u8>>,
         latest_commit: Option<Vec<u8>>,
         restrict_authors: Option<Vec<String>>,
-    ) -> EffortProcessor {
-        EffortProcessor {
-            path,
+    ) -> Result<Self> {
+        let repo = Repository::open(&path)?;
+        Ok(Self {
+            repo: Arc::new(Mutex::new(repo)),
             earliest_commit,
             latest_commit,
             restrict_authors,
-        }
+        })
     }
 
     async fn process_file(&self, file_name: &str) -> Result<EffortOutput> {
-        let repo = Repository::open(&self.path)?;
-        let mut bo = BlameOptions::new();
+        let file_path = Path::new(file_name);
 
-        bo.track_copies_any_commit_copies(false);
-
-        if let Some(ev) = &self.earliest_commit {
-            let oid: Oid = Oid::from_bytes(ev)?;
-            bo.oldest_commit(oid);
-        };
-
-        if let Some(ov) = &self.latest_commit {
-            let oid: Oid = Oid::from_bytes(ov)?;
-            bo.newest_commit(oid);
-        };
+        let mut options = BlameOptions::new();
+        options.track_copies_any_commit_copies(false);
+        configure_blame_options(
+            &mut options,
+            self.earliest_commit.as_deref(),
+            self.latest_commit.as_deref(),
+        )?;
 
         let mut effort_commits: HashSet<String> = HashSet::new();
         let mut effort_dates: HashSet<DateTime<Local>> = HashSet::new();
 
-        let file_path = Path::new(file_name);
+        {
+            let repo = self.repo.lock().unwrap();
+            let blame = repo.blame_file(file_path, Some(&mut options))?;
 
-        let blame = repo.blame_file(file_path, Some(&mut bo))?;
+            for hunk in blame.iter() {
+                let commit_id = hunk.final_commit_id();
 
-        for hunk in blame.iter() {
-            let commit_id = hunk.final_commit_id();
-
-            // Check the restrict list first, using the hunk's own signature so an
-            // excluded author skips the find_commit / convert_git_time work below.
-            if let Some(v) = &self.restrict_authors {
-                let name: String =
-                    String::from_utf8_lossy(hunk.final_signature().name_bytes()).to_string();
-                if v.iter().any(|a| a == &name) {
-                    continue;
+                // Check the restrict list first, using the hunk's own signature so an
+                // excluded author skips the find_commit / convert_git_time work below.
+                if let Some(v) = &self.restrict_authors {
+                    let name: String =
+                        String::from_utf8_lossy(hunk.final_signature().name_bytes()).to_string();
+                    if v.iter().any(|a| a == &name) {
+                        continue;
+                    }
                 }
+
+                let commit = repo.find_commit(commit_id)?;
+                let commit_date = grit_utils::convert_git_time(&commit.time());
+
+                effort_commits.insert(commit_id.to_string());
+                effort_dates.insert(commit_date);
             }
-
-            let commit = repo.find_commit(commit_id)?;
-            let commit_date = grit_utils::convert_git_time(&commit.time());
-
-            effort_commits.insert(commit_id.to_string());
-            effort_dates.insert(commit_date);
         }
 
         let mut result = EffortOutput::new(String::from(file_name));
@@ -212,7 +210,7 @@ impl Processable<()> for Effort {
             earliest_commit,
             latest_commit,
             restrict_authors,
-        );
+        )?;
 
         let pgb = ProgressBar::new(file_names.len() as u64);
         let arc_pgb = Arc::new(RwLock::new(pgb));
@@ -270,6 +268,7 @@ impl Processable<()> for Effort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use git2::Oid;
     use log::LevelFilter;
     use tempfile::TempDir;
 
@@ -332,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn test_restrict_author_excludes_hunk_not_file() {
+    fn test_restrict_author_excludes_hunk_not_file() -> Result<(), Box<dyn std::error::Error>> {
         crate::grit_test::set_test_logging(LOG_LEVEL);
 
         let td = TempDir::new().unwrap();
@@ -343,7 +342,7 @@ mod tests {
             None,
             None,
             Some(vec![String::from("alice")]),
-        );
+        )?;
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -357,6 +356,7 @@ mod tests {
             result.commits, 1,
             "excluding an author must not zero the file"
         );
+        Ok(())
     }
 
     /// Builds a two-commit repo where alice creates the first line of
@@ -401,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn test_effort_commit_range() {
+    fn test_effort_commit_range() -> Result<(), Box<dyn std::error::Error>> {
         crate::grit_test::set_test_logging(LOG_LEVEL);
 
         let td = TempDir::new().unwrap();
@@ -413,7 +413,7 @@ mod tests {
             .unwrap();
 
         // No range: every commit is blamed.
-        let unbounded = EffortProcessor::new(path.clone(), None, None, None);
+        let unbounded = EffortProcessor::new(path.clone(), None, None, None)?;
         let all = rt.block_on(unbounded.process_file("a.txt")).unwrap();
         assert_eq!(all.commits, 3, "unbounded blame sees all three commits");
 
@@ -423,14 +423,14 @@ mod tests {
             Some(oids[0].as_bytes().to_vec()),
             Some(oids[2].as_bytes().to_vec()),
             None,
-        );
+        )?;
         let full_res = rt.block_on(full.process_file("a.txt")).unwrap();
         assert_eq!(full_res.commits, 3, "full range is a no-op");
 
         // Bounding the newest commit to the middle commit must run the Some arms
         // and drop the newest commit from the blame.
         let newest =
-            EffortProcessor::new(path.clone(), None, Some(oids[1].as_bytes().to_vec()), None);
+            EffortProcessor::new(path.clone(), None, Some(oids[1].as_bytes().to_vec()), None)?;
         let newest_res = rt.block_on(newest.process_file("a.txt")).unwrap();
         assert!(
             newest_res.commits < all.commits,
@@ -441,13 +441,14 @@ mod tests {
         // Bounding the oldest commit to the middle commit must run the Some arm
         // and drop the oldest commit from the blame.
         let oldest =
-            EffortProcessor::new(path.clone(), Some(oids[1].as_bytes().to_vec()), None, None);
+            EffortProcessor::new(path.clone(), Some(oids[1].as_bytes().to_vec()), None, None)?;
         let oldest_res = rt.block_on(oldest.process_file("a.txt")).unwrap();
         assert!(
             oldest_res.commits < all.commits,
             "oldest_commit bound must exclude at least one commit; got {}",
             oldest_res.commits
         );
+        Ok(())
     }
 
     /// Builds a three-commit repo where alice, bob, and charlie each append one

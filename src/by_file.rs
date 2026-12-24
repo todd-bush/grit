@@ -1,12 +1,12 @@
 use super::Processable;
 use crate::utils::grit_utils;
 use anyhow::{Context, Result};
-use chrono::DateTime;
 use chrono::offset::Local;
+use chrono::DateTime;
 use csv::Writer;
 use git2::Repository;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::io::Write;
