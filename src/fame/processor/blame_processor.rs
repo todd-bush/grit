@@ -14,6 +14,7 @@ pub struct BlameProcessor {
     path: String,
     earliest_commit: Option<Vec<u8>>,
     latest_commit: Option<Vec<u8>>,
+    // restrict_authors removed: field was never used
 }
 
 impl BlameProcessor {

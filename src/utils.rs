@@ -8,12 +8,7 @@ macro_rules! filter_try {
     };
 }
 
-#[macro_export]
-macro_rules! format_tostr {
-    ($msg:expr, $s:expr) => {
-        format!($msg, $s).as_str()
-    };
-}
+// format_tostr removed: returned a reference to a dropped temporary
 
 pub mod grit_utils {
 
